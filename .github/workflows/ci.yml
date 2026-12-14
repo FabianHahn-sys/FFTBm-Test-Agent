@@ -1,0 +1,41 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.10", "3.11", "3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Byte-compile all modules
+        run: python -m compileall -q fftbm_core.py fftbm_cli.py fftbm_gui.py FFTBM_GUI.py
+
+      - name: Run headless test-suite
+        run: python -m pytest -q
+
+      - name: Smoke-test the CLI on the bundled fixtures
+        run: |
+          python fftbm_cli.py \
+            --exp tests/data/Experimental_data.xlsx \
+            --cal tests/data/Calculation_data.xlsx \
+            --out runs/smoke --quiet --no-plots --no-fft-details

@@ -1,32 +1,65 @@
-# README — FFT-Based Method (FFTBM) AA-Ratio Analysis Tool
+# FFTBM — FFT-Based Method (FFTBM) AA-Ratio Analysis Tool
+
+Quantifies the agreement between experimental and calculated (simulated)
+time series by comparing frequency-domain amplitudes below a cut-off
+frequency, and reports the **Average Amplitude (AA) ratio** per parameter.
+
+```
+AA = Σ amp_diff(f) / Σ amp_exp(f)      for f ≤ f_cut,   diff = cal − exp
+```
+
+A lower AA means better agreement. The tool provides a Tk GUI, a headless CLI
+and an importable Python API, and writes Excel/CSV/PNG results.
 
 ---
 
-## Table of Contents
+## Table of contents
 
-1. [Overview](#overview)
-2. [Dependencies](#dependencies)
-3. [How to Run](#how-to-run)
-4. [Input Requirements](#input-requirements)
-5. [GUI Parameters](#gui-parameters)
-6. [How It Works](#how-it-works)
-7. [Weighting System](#weighting-system)
-8. [Output Files](#output-files)
-9. [Troubleshooting & Notes](#troubleshooting--notes)
+1. [Quick start](#1-quick-start)
+2. [Dependencies](#2-dependencies)
+3. [Repository layout](#3-repository-layout)
+4. [Input requirements](#4-input-requirements)
+5. [GUI](#5-gui)
+6. [Command line](#6-command-line)
+7. [Python API](#7-python-api)
+8. [How it works](#8-how-it-works)
+9. [Weighting system](#9-weighting-system)
+10. [Output files](#10-output-files)
+11. [Reading the results](#11-reading-the-results)
+12. [What changed in this version](#12-what-changed-in-this-version)
+13. [Testing and CI](#13-testing-and-ci)
+14. [Troubleshooting](#14-troubleshooting)
+15. [License](#15-license)
 
 ---
 
-## 1. Overview
+## 1. Quick start
 
-This application performs **FFT-Based Method (FFTBM) analysis** to quantify the agreement between experimental and calculated (simulated) time-series data. It computes the **Average Amplitude (AA)** for each measured parameter by comparing frequency-domain amplitudes of the difference signal against the experimental signal .
+```bash
+python -m venv .venv && source .venv/bin/activate    # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
 
-The AA ratio is defined as:
+# GUI
+python FFTBM_GUI.py
 
-$$AA = \frac{\sum \text{amp}_{\text{diff}}(f)}{\sum \text{amp}_{\text{exp}}(f)} \quad \text{for } f \leq f_{\text{cut}}$$
+# or headless, using the bundled example data
+python fftbm_cli.py \
+    --exp tests/data/Experimental_data.xlsx \
+    --cal tests/data/Calculation_data.xlsx \
+    --out results/example \
+    --weights tests/data/Weighting_Testcase.xlsx
+```
 
-where `diff = calculated − experimental`. A lower AA indicates better agreement between the calculation and the experiment .
+The example run (28 parameters, 100–299.95 s, 40 s step) prints:
 
-The tool provides a **tkinter-based GUI** with optional drag-and-drop support and produces per-parameter and summary results as Excel/CSV files and PNG plots .
+```
+Simple Mean AA   : 0.206139
+Weighted Mean AA : 0.109871
+```
+
+and writes `results/example/final_aa_summary.xlsx`. One parameter
+(`Mass flow PORV integral`) is reported as `NaN` because its spectrum has no
+energy below 0.5 Hz — see [§8.5](#85-when-aa-is-undefined).
 
 ---
 
@@ -34,208 +67,331 @@ The tool provides a **tkinter-based GUI** with optional drag-and-drop support an
 
 | Package | Purpose |
 |---|---|
-| `numpy` | Numerical operations, FFT data handling |
-| `pandas` | Reading/writing Excel and CSV files |
-| `scipy` | `interp1d` for linear interpolation |
-| `matplotlib` | Plot generation (runs in `Agg` backend) |
-| `tkinter` | GUI framework (standard library) |
-| `tkinterdnd2` | *Optional* — enables drag-and-drop file selection |
+| `numpy` | FFT, interpolation, numerics |
+| `pandas` | reading/writing Excel and CSV |
+| `openpyxl` | **required** for every `.xlsx` read/write |
+| `matplotlib` | plots (Agg backend, no display needed) |
+| `tkinter` | GUI only (part of standard Python; Debian/Ubuntu: `sudo apt install python3-tk`) |
+| `tkinterdnd2` | *optional* — drag & drop in the GUI |
+| `pytest` | *optional* — running the test-suite |
 
-Install required packages:
+**Python ≥ 3.9.** `scipy` is no longer required (interpolation now uses
+`numpy.interp`).
 
 ```bash
-pip install numpy pandas scipy matplotlib
-pip install tkinterdnd2   # optional, for drag & drop
+pip install -r requirements.txt          # runtime
+pip install -r requirements-dev.txt      # runtime + tests
+pip install tkinterdnd2                  # optional drag & drop
 ```
-
-
 
 ---
 
-## 3. How to Run
+## 3. Repository layout
 
-```bash
-python "FFTBM GUI_210726.py"
-```
+| Path | Content |
+|---|---|
+| `fftbm_core.py` | numerics, validation, analysis and exports — imports **no** GUI toolkit, safe on headless servers |
+| `fftbm_gui.py` | Tk GUI (widgets, worker thread, message queue) |
+| `fftbm_cli.py` | command-line interface |
+| `FFTBM_GUI.py` | backwards-compatible launcher for the GUI |
+| `tests/` | pytest suite; `tests/data/` holds the example workbooks |
+| `.github/workflows/ci.yml` | CI: tests on Python 3.9–3.12 plus a CLI smoke run |
 
-The main GUI window ("FFT AA-Ratio Analysis") will open .
+The bundled example files are `tests/data/Experimental_data.xlsx`
+(28 parameters, 10,144 rows, 1–10,144 s), `tests/data/Calculation_data.xlsx`
+(8,961 rows, 1–13,187 s) and `tests/data/Weighting_Testcase.xlsx`. They are
+about 4.8 MB together; if the repository grows further, move large fixtures to
+Git LFS rather than committing more binaries.
 
 ---
 
-## 4. Input Requirements
+## 4. Input requirements
 
-### 4.1 Experimental Data File (`.xlsx`)
+### 4.1 Experimental data (`*.xlsx`)
 
-- **Row 1 (header):** Column 0 is ignored; columns 1..N contain **parameter names** .
-- **Row 2 onward (data):** Column 0 = time values; columns 1..N = measured values for each parameter.
+- **Row 1:** column 0 is ignored, columns 1…N hold the parameter names.
+- **Row 2 onward:** column 0 = time [s], columns 1…N = measured values.
 
-### 4.2 Calculation Data File (`.xlsx`)
+### 4.2 Calculation data (`*.xlsx`)
 
-- Must follow the **exact same layout** as the experimental file (same number of columns, same parameter order).
-- **Row 1** is skipped; **Row 2 onward:** Column 0 = time; columns 1..N = calculated values .
+Same layout, and the header row **must match the experimental file exactly**
+(same names in the same order). The names are compared before the analysis
+starts; a reordered or differently-sized calculation file is rejected with an
+explicit error instead of silently producing mis-attributed results.
 
-### 4.3 Weighting Factor Excel (optional)
+### 4.3 Weighting factors (optional `*.xlsx`)
 
-An Excel file with **4 columns** (no header row):
+No header row, at least 4 columns; extra columns are ignored:
 
 | Column | Content |
 |---|---|
-| 0 | Parameter number (1-based index) |
-| 1 | Experimental Accuracy factor |
-| 2 | Safety Relevance factor |
-| 3 | Primary Pressure Normalization factor |
+| 0 | Parameter number (1-based, matches the experimental column order) |
+| 1 | Experimental Accuracy (EA) |
+| 2 | Safety Relevance (SR) |
+| 3 | Primary Pressure Normalization (PPN) |
 
-Additional columns are ignored. Values are applied to matching parameters by index .
+Factors must be finite and ≥ 0; a decimal comma (`0,8`) is accepted.
+Invalid rows are reported instead of being replaced by a default of 1.0.
 
-### 4.4 Output Directory
+### 4.4 Any time column
 
-A folder where all results will be saved. If it does not exist, the tool will attempt to create it .
+Times may be numbers or Excel datetimes (converted to seconds from the first
+sample). They are sorted, duplicate timestamps dropped, and unusable samples
+(`""`, text, `NaN`, `inf`) removed per parameter — each removal is logged.
 
----
-
-## 5. GUI Parameters
-
-| Field | Default | Description |
-|---|---|---|
-| **Cut-Off Frequency** (`f_cut`) | `0.5` Hz | Only FFT bins at frequencies ≤ this value are included in the AA ratio calculation . |
-| **Fixed Frequency** (`f_fix`) | `1.0` Hz | Controls NVAL (FFT resolution). Must be ≥ Cut-Off Frequency . |
-| **Start Time** (`t_min`) | `100.0` s | Beginning of the analysis window. |
-| **End Time** (`t_max`) | `299.95` s | End of the analysis window. |
-| **AA Calc Interval** | `40.0` s | Step size for the progressive AA calculation . |
-| **Signal Mirroring** | `ON` | Mirrors the signal to reduce spectral leakage (doubles signal length for FFT) . |
-
-
-
-### NVAL Calculation
-
-The number of equally spaced interpolation points is determined by:
-
-$$\text{NVAL} = 2^{\lceil \log_2(\max(2 \cdot f_{\text{fix}} \cdot \Delta t,\; 2)) \rceil}$$
-
-with a minimum of **512** (2⁹), where Δt = End Time − Start Time .
-
-> **Key distinction:** `f_fix` controls the FFT *resolution* (how many points); `f_cut` controls which frequency bins *count* toward the AA ratio.
-
-### Validation Rules
-
-- Start Time must be **<** End Time .
-- AA interval must be **> 0** .
-- Fixed Frequency must be **≥** Cut-Off Frequency .
+Only `.xlsx` is supported; `.xls` needs `xlrd`, and CSV should be converted
+first.
 
 ---
 
-## 6. How It Works
+## 5. GUI
 
-### 6.1 Data Reading & Cleaning
+`python FFTBM_GUI.py` opens "FFT AA-Ratio Analysis":
 
-1. Parameter names are extracted from row 1 of the experimental file .
-2. Non-numeric values are filtered out via `clean_data()` — a mask is built and only valid (parseable as float) entries are kept .
+1. **Experimental Data** → `.xlsx` (Browse or drag & drop).
+2. **Calculation Data** → `.xlsx` with a matching header.
+3. **Output Data** → output folder (created if missing).
+4. **Weighting Factor Excel** *(optional)* — applied as soon as it is selected,
+   in any order relative to loading parameters.
+5. **Parameter Weights** — per-parameter EA/SR/PPN with live product and
+   normalized weight; "Set All" applies values to every row. Non-numeric or
+   negative entries are marked `invalid` and block the start.
+6. **Start** / **Stop** — the analysis runs in a worker thread with a progress
+   bar; Stop cancels after the current step. Closing the window while a run is
+   active asks whether to stop.
 
-### 6.2 Time-Point Grid
+Defaults: Cut-Off Frequency `0.5` Hz, Fixed Frequency `1.0` Hz, Start Time
+`100.0` s, End Time `299.95` s, AA Calc Interval `40.0` s, mirroring on.
 
-A series of end-times is generated from `t_min + aa_step` to `t_max` in steps of `aa_step`. For each time point, NVAL is computed using `calculate_nval()` .
-
-### 6.3 Per-Parameter Processing Loop
-
-For each parameter and each time point :
-
-1. **Interpolation** — Experimental and calculated signals are interpolated to exactly NVAL equally spaced points between `t_min` and the current end time using `robust_interpolation()` (linear, with edge-value extrapolation) .
-
-2. **Mirroring** (if enabled) — The interpolated signal is concatenated with its reverse, doubling the length. This reduces spectral leakage artifacts .
-
-3. **FFT** — A custom **Cooley-Tukey radix-2** FFT is applied (`fft_cooley_tukey()`), followed by `mimic_drharm_output()` which repackages the raw FFT output into a DRHARM-style amplitude/phase format .
-
-4. **Amplitude Calculation** — For each frequency bin up to `f_cut`, the amplitude $\sqrt{r^2 + im^2}$ is computed and averaged :
-
-   $$\text{avg\_amp} = \frac{1}{N_{\text{bins}}} \sum_{f \leq f_{\text{cut}}} \sqrt{r^2 + im^2}$$
-
-5. **AA Ratio** — The ratio of average amplitude of the *difference signal* (`cal − exp`) to the average amplitude of the *experimental signal* :
-
-   $$AA = \frac{\text{avg\_amp}(\text{diff})}{\text{avg\_amp}(\text{exp})}$$
-
-   If the experimental amplitude is near zero (< 1e-12), AA is set to 0.
-
-### 6.4 Post-Processing
-
-After all parameters are processed :
-
-- **Simple Mean AA** = arithmetic mean of AA across all valid parameters.
-- **Weighted Mean AA** = weighted average using normalized weights:
-
-$$AA_{\text{weighted}} = \frac{\sum_i w_i \cdot AA_i}{\sum_i w_i}$$
+Validation before the run: Start < End, AA interval > 0, `f_fix ≥ f_cut`,
+all numeric fields parse, no invalid weighting factors, input files exist.
 
 ---
 
-## 7. Weighting System
+## 6. Command line
 
-The tool uses a **three-factor weighting** scheme per parameter :
+```
+python fftbm_cli.py --exp EXP.xlsx --cal CAL.xlsx --out DIR
+                    [--t-min 100] [--t-max 299.95]
+                    [--f-cut 0.5] [--f-fix 1.0] [--aa-step 40]
+                    [--no-mirror] [--weights W.xlsx]
+                    [--no-plots] [--no-fft-details] [--quiet]
+```
+
+`python fftbm_cli.py --help` lists every option with its default.
+
+Exit codes: `0` success, `2` invalid input, `3` cancelled, `1` unexpected
+error. The final table is printed to stdout and also written to
+`<out>/final_aa_summary.xlsx`.
+
+---
+
+## 7. Python API
+
+```python
+import fftbm_core as core
+
+result = core.run_analysis_core(
+    "exp.xlsx", "cal.xlsx", "results/",
+    t_min=100.0, t_max=299.95, f_cut=0.5, f_fix=1.0, aa_step=40.0,
+    do_mirror=True,
+    weights={"Temperature cold leg loop 1": 3.0},   # raw factors, not normalised
+    should_cancel=lambda: False,                    # cooperative cancellation
+    on_progress=lambda done, total, label: None,
+    log=print,
+)
+print(result.simple_mean_aa, result.weighted_mean_aa)
+print(result.skipped, result.skip_reasons, result.warnings)
+```
+
+`weights=None` means uniform weights, so the weighted mean equals the simple
+mean (it does not become `NaN`). Keys may be labels, 1-based numbers or the
+original header names. Unknown keys produce a warning; negative or
+non-numeric factors raise `InputValidationError`.
+
+The numerics are usable on their own — `clean_series`, `interpolate_signal`,
+`fft_spectrum`, `aa_ratio`, `calculate_nval` — and are covered by tests.
+
+---
+
+## 8. How it works
+
+### 8.1 Time points
+
+End times are `t_min + aa_step`, `t_min + 2·aa_step`, … and finally `t_max`
+exactly (computed without accumulated floating-point drift).
+
+### 8.2 NVAL
+
+```
+NVAL = 2^⌈log₂(max(2 · f_fix · Δt, 2))⌉,   minimum 512,   Δt = end − start
+```
+
+`f_fix` sets the frequency resolution (how many points are transformed);
+`f_cut` selects which bins count towards AA. NVAL is recomputed for every
+time point, so the bin spacing changes along the AA-vs-time curve.
+
+### 8.3 Preparation
+
+Each parameter is cleaned (non-finite/text samples dropped, time sorted and
+deduplicated), then both signals are resampled to `NVAL` equally spaced points
+between `t_min` and the current end time using linear interpolation. Points
+outside the measured range are held at the nearest value, and the fraction of
+such points is reported as a warning — the window should normally stay inside
+the data.
+
+### 8.4 FFT
+
+With mirroring enabled the signal is extended by its mirror image, which halves
+the bin spacing (and removes the discontinuity at the wrap point). The
+transform is `numpy.fft.rfft`; amplitudes are **single-sided**:
+
+```
+amp[0] = |X_0|/N        amp[k] = 2|X_k|/N (0 < k < N/2)      amp[N/2] = |X_N/2|/N
+```
+
+This is the DRHARM convention: DC and Nyquist are not doubled. (An independent
+pure-Python radix-2 FFT, `fft_cooley_tukey`, is kept as the reference the
+test-suite checks NumPy against.) Amplitudes are therefore twice the raw
+`|rfft|/N` magnitude — relevant when comparing against other tools.
+
+### 8.5 When AA is undefined
+
+If the experimental signal has (almost) no energy in the band the ratio is
+mathematically undefined. It is then reported as **`NaN`**, never as `0`
+— a `0` would read as perfect agreement — and the parameter is excluded from
+that row's mean (see `AA_N_Params`).
+
+### 8.6 Means
+
+- `AA_Mean` — arithmetic mean over parameters with a defined AA in that row.
+- `AA_Weighted_Mean` — `Σ wᵢ·AAᵢ / Σ wᵢ` over the same parameters, using the
+  normalized product weights below.
+
+---
+
+## 9. Weighting system
+
+Three factors per parameter:
 
 | Factor | Abbreviation | Description |
 |---|---|---|
-| Experimental Accuracy | EA | Confidence in the measurement |
-| Safety Relevance | SR | Importance from a safety perspective |
-| Primary Pressure Normalization | PPN | Pressure-related normalization factor |
+| Experimental Accuracy | EA | confidence in the measurement |
+| Safety Relevance | SR | importance from a safety perspective |
+| Primary Pressure Normalization | PPN | pressure-related normalization |
 
-### Calculation
+```
+Product_i          = EA_i · SR_i · PPN_i
+NormalizedWeight_i = Product_i / Σ_j Product_j
+```
 
-For each parameter *i* :
-
-$$\text{Product}_i = EA_i \times SR_i \times PPN_i$$
-
-$$\text{Normalized Weight}_i = \frac{\text{Product}_i}{\sum_j \text{Product}_j}$$
-
-All factors default to **1.0**. The "Set All" toolbar allows batch-setting all parameters at once . Weights can also be loaded from the optional Excel file .
-
----
-
-## 8. Output Files
-
-All outputs are saved to the selected output directory.
-
-### 8.1 Per-Parameter Files
-
-| File | Content |
-|---|---|
-| `<param>_fft_details.xlsx` | Three sheets: `Full_Spectrum` (all bins), `Kept_Below_Cutoff` (f ≤ f_cut), `Rejected_Above_Cutoff` (f > f_cut). Columns: `Frequency_Hz`, `Exp_Amplitude`, `Diff_Amplitude` . |
-| `<param>_processed_input_data.csv` | Processed (interpolated/mirrored) time-domain signals: `Relative_Time`, `Exp_Processed`, `Cal_Processed` . |
-| `<param>_mirrored.png` | Time-domain plot of experimental vs. calculated signals (with mirror point if enabled) . |
-| `<param>_aa_growth.png` | AA ratio vs. time — shows how the AA ratio evolves as the analysis window grows . |
-
-### 8.2 Summary Files
-
-| File | Content |
-|---|---|
-| `aa_ratio_wide_summary.csv` | Wide-format table: rows = time points, columns = `Time_End`, `NVAL`, `FFT_Sampling_Freq_Hz`, per-parameter AA values, `AA_Mean`, `AA_Weighted_Mean` . |
-| `final_aa_summary.xlsx` | One row per parameter with `Final_AA`, `Normalized_Weight`, `Weighted_AA_Contribution`, plus summary rows for Simple Mean AA and Weighted Mean AA . |
-| `fft_filtering_efficiency_summary.xlsx` | Per parameter: `Total_Amplitude_Sum`, `Kept_Amplitude_Sum`, `Signal_Retained_Pct` — shows how much of the signal energy falls below the cut-off . |
-| `aa_mean_comparison.png` | Overlay plot of Simple Mean AA and Weighted Mean AA over time . |
-
-### 8.3 How to Read the Key Results
-
-- **`final_aa_summary.xlsx`** is the primary results file. Look at the bottom rows for the overall Simple Mean AA and Weighted Mean AA .
-- **AA Ratio interpretation:**
-  - **AA ≈ 0** → excellent agreement (difference signal has negligible amplitude).
-  - **AA < 0.5** → generally good agreement.
-  - **AA > 1.0** → the difference signal dominates; poor agreement.
-- **`Signal_Retained_Pct`** in the filtering summary tells you whether your cut-off frequency is capturing the relevant signal content .
+All factors default to `1.0`. A factor of `0` removes that parameter from the
+weighted mean (it still appears in the unweighted mean); if every product is
+zero, uniform weights are used with a warning. Factors can be entered by hand
+in the GUI, applied to all rows at once, or loaded from an Excel file.
 
 ---
 
-## 9. Troubleshooting & Notes
+## 10. Output files
+
+All files are written to the selected output directory. Per-parameter files are
+prefixed with the 1-based parameter index (`01_…`, `02_…`), which keeps names
+unique even when headers contain duplicates or reserved words.
+
+| File | Content |
+|---|---|
+| `<NN_label>_fft_details.xlsx` | `Full_Spectrum`, `Kept_Below_Cutoff`, `Rejected_Above_Cutoff`; columns `Frequency_Hz`, `Exp_Amplitude`, `Diff_Amplitude`. **Dominates run time** — disable with `--no-fft-details` |
+| `<NN_label>_processed_input_data.csv` | processed (interpolated/mirrored) signals: `Relative_Time`, `Exp_Processed`, `Cal_Processed` |
+| `<NN_label>_mirrored.png` | experimental vs calculated in the time domain |
+| `<NN_label>_aa_growth.png` | AA ratio vs window length |
+| `aa_ratio_wide_summary.csv` | one row per time point: `Time_End`, `NVAL`, `FFT_Sampling_Freq_Hz`, one column per parameter, `AA_Mean`, `AA_N_Params`, `AA_Weighted_Mean` |
+| `final_aa_summary.xlsx` | primary results: `Parameter`, `Final_AA`, `Normalized_Weight`, `Weighted_AA_Contribution`, `Status`, followed by Simple and Weighted Mean AA |
+| `fft_filtering_efficiency_summary.xlsx` | `Total_Amplitude_Sum`, `Kept_Amplitude_Sum`, `Signal_Retained_Pct`, `Status` per parameter (`NaN`, not the string `"SKIPPED"`, for skipped parameters) |
+| `aa_mean_comparison.png` | simple vs weighted mean AA over time |
+| `run_summary.json` | machine-readable run record: configuration, weights, warnings, skipped parameters, final means |
+
+---
+
+## 11. Reading the results
+
+- **`final_aa_summary.xlsx`** is the primary result; the last two rows are the
+  overall simple and weighted mean AA.
+- AA ≈ 0 → excellent agreement; AA < 0.5 → good; AA > 1 → the difference signal
+  dominates.
+- `Status` explains every row: `ok`, `AA undefined`, or the reason a parameter
+  was skipped (for example "not enough valid samples after cleaning").
+- `Signal_Retained_Pct` shows how much of the spectral amplitude lies below the
+  cut-off; if it is low, `f_cut` is probably too small.
+- `AA_N_Params` tells you how many parameters actually contributed to a row —
+  compare it with the parameter count when AA values are `NaN`.
+
+---
+
+## 12. What changed in this version
+
+Behaviour changes worth knowing when comparing against older results:
+
+1. **Undefined AA is `NaN`, not `0`.** Previously a parameter with no
+   experimental energy in the band scored a "perfect" `0` and was averaged in;
+   it now yields `NaN` and is excluded from that row's mean. On the bundled
+   fixture this moves the simple mean from `0.198777` to `0.206139`.
+2. **Uniform weights by default.** `weights=None` no longer produces a `NaN`
+   weighted mean or zero contributions.
+3. **Validation instead of silent skips.** Mismatched headers, differing column
+   counts, non-numeric factors, negative weights and out-of-range settings now
+   raise errors naming the problem.
+4. **`NaN`/`inf`/text/blank cells are removed** (they used to reach the FFT and
+   silently poison a whole parameter).
+5. **Parameter columns can no longer collide** with each other or with reserved
+   result columns (`NVAL`, `AA_Mean`, …); duplicates are renamed and reported.
+6. **Output names carry an index prefix**, and skipped parameters are `NaN`
+   with a `Status` column instead of `"SKIPPED"` strings.
+7. **Faster and leaner:** `numpy.fft` replaces the pure-Python FFT (93× faster
+   at 8,192 points, 551× at 65,536; per-parameter AA values are identical to
+   ~1e-15),
+   inputs are read once, the filtering summary is computed in memory instead of
+   re-reading workbooks, and `scipy` is no longer needed.
+8. **Cancellable, thread-safe GUI** and a new CLI/API path.
+
+---
+
+## 13. Testing and CI
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+72 tests cover the FFT reference implementation, single-sided amplitudes,
+NVAL/time-grid boundaries, cleaning and interpolation, weight handling,
+cancellation, every regression listed above, the CLI exit codes, the GUI's
+validation and message handling (driven by a mock toolkit, so no display is
+needed), and a golden run on the bundled fixtures.
+
+CI (`.github/workflows/ci.yml`) runs it on Python 3.9–3.12 and smoke-tests the
+CLI against `tests/data/`.
+
+---
+
+## 14. Troubleshooting
 
 | Issue | Solution |
 |---|---|
-| Drag & drop not working | Install `tkinterdnd2`: `pip install tkinterdnd2` . |
-| "Fixed Frequency must be ≥ Cut-Off Frequency" | Increase `f_fix` or decrease `f_cut` . |
-| Parameter skipped | Check the log — parameters are skipped if fewer than 2 valid data points exist after cleaning . |
-| All weights are zero | Ensure parameters are loaded (click **Load Parameters** or select the experimental file first) . |
-| Analysis seems slow | Reduce `f_fix` (lowers NVAL) or increase `AA Calc Interval`. Higher NVAL means more FFT computation . |
-| Application closes during analysis | A confirmation dialog will appear if analysis is still running . |
-
-### Threading
-
-The analysis runs in a **background thread** so the GUI remains responsive. Log messages are passed via a queue and polled every 100 ms .
+| `ModuleNotFoundError: openpyxl` | `pip install openpyxl` — required for all `.xlsx` files |
+| `Excel file format cannot be determined` | `.xls` is not supported; save as `.xlsx` |
+| `Experimental and calculation files have different parameter names/order` | reorder the calculation sheet to match the experimental header |
+| "No display available" | use `fftbm_cli.py`; the GUI needs a desktop session |
+| Drag & drop not working | `pip install tkinterdnd2` |
+| "These parameters have a non-numeric or negative factor" | fix the highlighted rows; decimal comma is accepted |
+| AA is `NaN` for one parameter | no experimental energy below `f_cut`; check `Signal_Retained_Pct` or lower the cut-off |
+| Analysis is slow | disable `--no-fft-details`/plots, raise AA Calc Interval, lower Fixed Frequency |
+| "…of the interpolation grid lies outside the measured range" | the window extends past the data; shorten `t_max` |
 
 ---
 
-*Script file: `FFTBM GUI_210726.py`*
+## 15. License
+
+GNU General Public License v3.0 — see [`LICENSE`](LICENSE).
+
+The FFTBM method and the DRHARM-style spectral output follow the formulation
+used in thermal-hydraulic code validation (AA ratio with EA/SR/PPN weighting).

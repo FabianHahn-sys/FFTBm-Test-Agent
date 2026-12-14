@@ -1,0 +1,8 @@
+# Runtime dependencies of the FFTBM AA-ratio analysis tool.
+# scipy is no longer required: interpolation uses numpy.interp.
+numpy>=1.23
+pandas>=2.0
+openpyxl>=3.1          # required for every .xlsx read/write
+matplotlib>=3.6        # plots are rendered with the Agg backend
+# Optional extras
+# tkinterdnd2          # drag & drop in the GUI
